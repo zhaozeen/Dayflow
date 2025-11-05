@@ -189,6 +189,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
                         case .geminiDirect: return "gemini"
                         case .dayflowBackend: return "dayflow"
                         case .ollamaLocal: return "ollama"
+                        case .openAICompatible: return "openai"
                         case .chatGPTClaude: return "chat_cli"
                         }
                     }

@@ -88,12 +88,14 @@ final class LLMService: LLMServicing {
 
         case .ollamaLocal(let endpoint):
             return OllamaProvider(endpoint: endpoint)
+        case .openAICompatible(let endpoint, let modelId):
+            return makeOpenAIProvider(endpoint: endpoint, modelId: modelId)
         case .chatGPTClaude:
             print("⚠️ [LLMService] Received deprecated ChatGPT/Claude provider after migration. Falling back to Gemini Direct.")
             return makeGeminiProvider()
         }
     }
-    
+
     private func makeGeminiProvider() -> LLMProvider? {
         if let apiKey = KeychainManager.shared.retrieve(for: "gemini"), !apiKey.isEmpty {
             let preference = GeminiModelPreference.load()
@@ -109,8 +111,27 @@ final class LLMService: LLMServicing {
         case .geminiDirect: return "gemini"
         case .dayflowBackend: return "dayflow"
         case .ollamaLocal: return "ollama"
+        case .openAICompatible: return "openai"
         case .chatGPTClaude: return "chat_cli"
         }
+    }
+
+    private func makeOpenAIProvider(endpoint: String, modelId: String) -> LLMProvider? {
+        guard let apiKey = KeychainManager.shared.retrieve(for: "openai_compatible"), !apiKey.isEmpty else {
+            print("❌ [LLMService] Failed to retrieve OpenAI-compatible API key from Keychain")
+            return nil
+        }
+
+        let sanitizedEndpoint = endpoint.isEmpty ? "https://api.openai.com" : endpoint
+        let model = modelId.isEmpty ? "gpt-4o-mini" : modelId
+
+        return OllamaProvider(
+            endpoint: sanitizedEndpoint,
+            engineOverride: .custom,
+            modelIdOverride: model,
+            providerIdentifierOverride: "openai",
+            authorizationHeaderProvider: { "Bearer \(apiKey)" }
+        )
     }
     
     // Keep the existing processBatch implementation for backward compatibility

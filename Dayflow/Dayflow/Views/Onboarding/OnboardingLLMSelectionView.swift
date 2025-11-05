@@ -168,6 +168,35 @@ struct OnboardingLLMSelectionView: View {
                     }
                 }
             ),
+
+            FlexibleProviderCard(
+                id: "openai",
+                title: "Use OpenAI-compatible API",
+                badgeText: "ADVANCED",
+                badgeType: .blue,
+                icon: "network",
+                features: [
+                    ("Works with OpenAI, Groq, Together, or self-hosted vLLM", true),
+                    ("Bring your own API endpoint and key", true),
+                    ("Requires manual setup and paid usage for most providers", false)
+                ],
+                isSelected: selectedProvider == "openai",
+                buttonMode: .onboarding(onProceed: {
+                    if selectedProvider == "openai" {
+                        saveProviderSelection()
+                        onNext("openai")
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                            selectedProvider = "openai"
+                        }
+                    }
+                }),
+                onSelect: {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                        selectedProvider = "openai"
+                    }
+                }
+            ),
             
             /*
             // Dayflow Pro card
@@ -216,6 +245,12 @@ struct OnboardingLLMSelectionView: View {
             providerType = .ollamaLocal()
         case "gemini":
             providerType = .geminiDirect
+        case "openai":
+            let base = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? "https://api.openai.com"
+            let model = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? "gpt-4o-mini"
+            UserDefaults.standard.set(base, forKey: "llmOpenAIBaseURL")
+            UserDefaults.standard.set(model, forKey: "llmOpenAIModelId")
+            providerType = .openAICompatible(endpoint: base, modelId: model)
         case "dayflow":
             providerType = .dayflowBackend()
         default:

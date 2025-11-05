@@ -70,6 +70,9 @@ struct SettingsView: View {
         let raw = UserDefaults.standard.string(forKey: "llmLocalEngine") ?? "ollama"
         return LocalEngine(rawValue: raw) ?? .ollama
     }()
+    @State private var openAIBaseURL: String = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? "https://api.openai.com"
+    @State private var openAIModelId: String = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? "gpt-4o-mini"
+    @State private var openAIAPIKey: String = KeychainManager.shared.retrieve(for: "openai_compatible") ?? ""
 
     // Storage metrics
     @State private var isRefreshingStorage = false
@@ -117,6 +120,7 @@ struct SettingsView: View {
             refreshStorageIfNeeded()
             // Refresh cached local settings for provider test view
             reloadLocalProviderSettings()
+            reloadOpenAISettings()
             loadGeminiPromptOverridesIfNeeded()
             loadOllamaPromptOverridesIfNeeded()
             let recordingsLimit = StoragePreferences.recordingsLimitBytes
@@ -132,6 +136,9 @@ struct SettingsView: View {
         }
         .onChange(of: currentProvider) { newProvider in
             reloadLocalProviderSettings()
+            if newProvider == "openai" {
+                reloadOpenAISettings()
+            }
             if newProvider == "gemini" {
                 loadGeminiPromptOverridesIfNeeded(force: true)
             } else if newProvider == "ollama" {
@@ -485,7 +492,14 @@ struct SettingsView: View {
 
             SettingsCard(title: "Connection health", subtitle: "Run a quick test for the active provider") {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(currentProvider == "gemini" ? "Gemini API" : "Local API")
+                    let providerLabel: String
+                    switch currentProvider {
+                    case "gemini": providerLabel = "Gemini API"
+                    case "openai": providerLabel = "OpenAI-compatible API"
+                    case "ollama": providerLabel = "Local API"
+                    default: providerLabel = "Current provider"
+                    }
+                    Text(providerLabel)
                         .font(.custom("Nunito", size: 14))
                         .fontWeight(.semibold)
                         .foregroundColor(.black.opacity(0.72))
@@ -503,6 +517,53 @@ struct SettingsView: View {
                                 UserDefaults.standard.set(localModelId, forKey: "llmLocalModelId")
                             }
                         )
+                    } else if currentProvider == "openai" {
+                        LocalLLMTestView(
+                            baseURL: $openAIBaseURL,
+                            modelId: $openAIModelId,
+                            engine: .custom,
+                            showInputs: true,
+                            onTestComplete: { success in
+                                let trimmedBase = openAIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                                let trimmedModel = openAIModelId.trimmingCharacters(in: .whitespacesAndNewlines)
+                                UserDefaults.standard.set(trimmedBase.isEmpty ? "https://api.openai.com" : trimmedBase, forKey: "llmOpenAIBaseURL")
+                                UserDefaults.standard.set(trimmedModel.isEmpty ? "gpt-4o-mini" : trimmedModel, forKey: "llmOpenAIModelId")
+
+                                let trimmedKey = openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                                openAIAPIKey = trimmedKey
+                                if trimmedKey.isEmpty {
+                                    KeychainManager.shared.delete(for: "openai_compatible")
+                                } else {
+                                    KeychainManager.shared.store(trimmedKey, for: "openai_compatible")
+                                }
+
+                                if success {
+                                    persistOpenAIProviderType(base: trimmedBase, model: trimmedModel)
+                                }
+                            },
+                            apiKey: $openAIAPIKey
+                        )
+                        .onChange(of: openAIBaseURL) { newValue in
+                            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed != newValue { openAIBaseURL = trimmed }
+                            UserDefaults.standard.set(trimmed, forKey: "llmOpenAIBaseURL")
+                            persistOpenAIProviderType(base: trimmed, model: openAIModelId)
+                        }
+                        .onChange(of: openAIModelId) { newValue in
+                            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed != newValue { openAIModelId = trimmed }
+                            UserDefaults.standard.set(trimmed, forKey: "llmOpenAIModelId")
+                            persistOpenAIProviderType(base: openAIBaseURL, model: trimmed)
+                        }
+                        .onChange(of: openAIAPIKey) { newValue in
+                            let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if trimmed != newValue { openAIAPIKey = trimmed }
+                            if trimmed.isEmpty {
+                                KeychainManager.shared.delete(for: "openai_compatible")
+                            } else {
+                                KeychainManager.shared.store(trimmed, for: "openai_compatible")
+                            }
+                        }
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Dayflow Pro diagnostics coming soon")
@@ -730,6 +791,10 @@ struct SettingsView: View {
             case "gemini":
                 summaryRow(label: "Model preference", value: selectedGeminiModel.displayName)
                 summaryRow(label: "API key", value: KeychainManager.shared.retrieve(for: "gemini") != nil ? "Stored safely in Keychain" : "Not set")
+            case "openai":
+                summaryRow(label: "Base URL", value: openAIBaseURL)
+                summaryRow(label: "Model", value: openAIModelId.isEmpty ? "Not configured" : openAIModelId)
+                summaryRow(label: "API key", value: openAIAPIKey.isEmpty ? "Not set" : "Stored safely in Keychain")
             default:
                 summaryRow(label: "Status", value: "Coming soon")
             }
@@ -1049,6 +1114,22 @@ struct SettingsView: View {
         localEngine = LocalEngine(rawValue: raw) ?? localEngine
     }
 
+    private func reloadOpenAISettings() {
+        openAIBaseURL = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? openAIBaseURL
+        openAIModelId = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? openAIModelId
+        openAIAPIKey = KeychainManager.shared.retrieve(for: "openai_compatible") ?? openAIAPIKey
+    }
+
+    private func persistOpenAIProviderType(base: String, model: String) {
+        let trimmedBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let type = LLMProviderType.openAICompatible(endpoint: trimmedBase.isEmpty ? "https://api.openai.com" : trimmedBase,
+                                                   modelId: trimmedModel.isEmpty ? "gpt-4o-mini" : trimmedModel)
+        if let encoded = try? JSONEncoder().encode(type) {
+            UserDefaults.standard.set(encoded, forKey: "llmProviderType")
+        }
+    }
+
     private func loadCurrentProvider() {
         guard !hasLoadedProvider else { return }
 
@@ -1060,6 +1141,11 @@ struct SettingsView: View {
                 let preference = GeminiModelPreference.load()
                 selectedGeminiModel = preference.primary
                 savedGeminiModel = preference.primary
+            case .openAICompatible(let endpoint, let modelId):
+                currentProvider = "openai"
+                openAIBaseURL = endpoint
+                openAIModelId = modelId
+                openAIAPIKey = KeychainManager.shared.retrieve(for: "openai_compatible") ?? openAIAPIKey
             case .dayflowBackend:
                 currentProvider = "dayflow"
             case .ollamaLocal:
@@ -1102,6 +1188,10 @@ struct SettingsView: View {
             providerType = .ollamaLocal(endpoint: endpoint)
         case "gemini":
             providerType = .geminiDirect
+        case "openai":
+            let base = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? openAIBaseURL
+            let model = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? openAIModelId
+            providerType = .openAICompatible(endpoint: base, modelId: model)
         case "dayflow":
             providerType = .dayflowBackend()
         default:
@@ -1130,6 +1220,9 @@ struct SettingsView: View {
             props["local_engine"] = localEngine
             props["model_id"] = localModelId
             props["base_url"] = localBaseURL
+        } else if providerId == "openai" {
+            props["model_id"] = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? openAIModelId
+            props["base_url"] = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? openAIBaseURL
         }
         AnalyticsService.shared.capture("provider_setup_completed", props)
         AnalyticsService.shared.setPersonProperties(["current_llm_provider": providerId])
@@ -1185,6 +1278,22 @@ struct SettingsView: View {
                 buttonMode: .settings(onSwitch: { switchToProvider("gemini") }),
                 showCurrentlySelected: true,
                 customStatusText: statusText(for: "gemini")
+            ),
+            FlexibleProviderCard(
+                id: "openai",
+                title: "Use OpenAI-compatible API",
+                badgeText: "ADVANCED",
+                badgeType: .blue,
+                icon: "network",
+                features: [
+                    ("Works with OpenAI, Groq, Together, or custom vLLM", true),
+                    ("Bring your own endpoint, model ID, and API key", true),
+                    ("Usage may incur provider costs", false)
+                ],
+                isSelected: currentProvider == "openai",
+                buttonMode: .settings(onSwitch: { switchToProvider("openai") }),
+                showCurrentlySelected: true,
+                customStatusText: statusText(for: "openai")
             )
         ].filter { !$0.isSelected }
     }
@@ -1205,6 +1314,9 @@ struct SettingsView: View {
             return "\(engineName) - \(truncatedModel)"
         case "gemini":
             return selectedGeminiModel.displayName
+        case "openai":
+            let displayModel = openAIModelId.isEmpty ? "Model not set" : openAIModelId
+            return displayModel.count > 30 ? String(displayModel.prefix(27)) + "..." : displayModel
         default:
             return nil
         }
