@@ -227,11 +227,11 @@ struct LLMProviderSetupView: View {
                 
                 // Title in the content area
                 HStack {
-                    Text(activeProviderType == "ollama" ? "Use local AI" : "Bring your own API keys")
+                    Text(titleForProvider(activeProviderType))
                         .font(.custom("Nunito", size: 32))
                         .fontWeight(.semibold)
                         .foregroundColor(.black.opacity(0.9))
-                    
+
                     Spacer()
                 }
                 .padding(.leading, 40) // Gap between sidebar and content
@@ -533,7 +533,65 @@ struct LLMProviderSetupView: View {
                     nextButton
                 }
             }
-            
+
+        case .openAIConfig:
+            VStack(alignment: .leading, spacing: 20) {
+                Text("Enter your OpenAI-compatible details")
+                    .font(.custom("Nunito", size: 24))
+                    .fontWeight(.semibold)
+                    .foregroundColor(.black.opacity(0.9))
+
+                Text("Dayflow calls the standard /v1/chat/completions endpoint. Provide the base URL (without the path), model identifier, and an API key with access to that model.")
+                    .font(.custom("Nunito", size: 14))
+                    .foregroundColor(.black.opacity(0.65))
+
+                LocalLLMTestView(
+                    baseURL: $setupState.openAIBaseURL,
+                    modelId: $setupState.openAIModelId,
+                    engine: .custom,
+                    showInputs: true,
+                    onTestComplete: { success in
+                        setupState.hasTestedConnection = true
+                        setupState.testSuccessful = success
+                        if success {
+                            let trimmedBase = setupState.openAIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let trimmedModel = setupState.openAIModelId.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let trimmedKey = setupState.openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                            setupState.recordSuccessfulOpenAITest(base: trimmedBase, model: trimmedModel, key: trimmedKey)
+                            setupState.openAIBaseURL = trimmedBase
+                            setupState.openAIModelId = trimmedModel
+                            setupState.openAIAPIKey = trimmedKey
+                            setupState.persistOpenAIConfig()
+                        }
+                    },
+                    apiKey: $setupState.openAIAPIKey
+                )
+                .onChange(of: setupState.openAIBaseURL) { newValue in
+                    if !setupState.openAIConfigMatchesLastTest(base: newValue, model: setupState.openAIModelId, key: setupState.openAIAPIKey) {
+                        setupState.resetConnectionTest()
+                    }
+                }
+                .onChange(of: setupState.openAIModelId) { newValue in
+                    if !setupState.openAIConfigMatchesLastTest(base: setupState.openAIBaseURL, model: newValue, key: setupState.openAIAPIKey) {
+                        setupState.resetConnectionTest()
+                    }
+                }
+                .onChange(of: setupState.openAIAPIKey) { newValue in
+                    if !setupState.openAIConfigMatchesLastTest(base: setupState.openAIBaseURL, model: setupState.openAIModelId, key: newValue) {
+                        setupState.resetConnectionTest()
+                    }
+                }
+
+                Text(setupState.testSuccessful ? "Connection verified." : "Run the test to continue.")
+                    .font(.custom("Nunito", size: 12))
+                    .foregroundColor(setupState.testSuccessful ? .green : .black.opacity(0.55))
+
+                HStack {
+                    Spacer()
+                    nextButton
+                }
+            }
+
         case .modelDownload(let command):
             VStack(alignment: .leading, spacing: 24) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -777,21 +835,33 @@ struct LLMProviderSetupView: View {
             setupState.goNext()
         }
     }
-    
+
     private func saveConfiguration() {
         // Save API key to keychain for Gemini
         if activeProviderType == "gemini" && !setupState.apiKey.isEmpty {
             KeychainManager.shared.store(setupState.apiKey, for: "gemini")
             GeminiModelPreference(primary: setupState.geminiModel).save()
         }
-        
+
+        if activeProviderType == "openai" {
+            persistOpenAISettings()
+        }
+
         // Save local endpoint for local engine selection
         if activeProviderType == "ollama" {
             persistLocalSettings()
         }
-        
+
         // Mark setup as complete
         UserDefaults.standard.set(true, forKey: "\(activeProviderType)SetupComplete")
+    }
+
+    private func titleForProvider(_ provider: String) -> String {
+        switch provider {
+        case "ollama": return "Use local AI"
+        case "openai": return "Use OpenAI-compatible API"
+        default: return "Bring your own API keys"
+        }
     }
 
     // Persist provider choice + local settings without marking setup complete
@@ -809,6 +879,18 @@ struct LLMProviderSetupView: View {
         UserDefaults.standard.set("ollama", forKey: "selectedLLMProvider")
         // Also store the endpoint explicitly for other parts of the app if needed
         UserDefaults.standard.set(endpoint, forKey: "llmLocalBaseURL")
+    }
+
+    private func persistOpenAISettings() {
+        setupState.persistOpenAIConfig()
+
+        let base = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? setupState.openAIBaseURL
+        let model = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? setupState.openAIModelId
+        let type = LLMProviderType.openAICompatible(endpoint: base, modelId: model)
+        if let encoded = try? JSONEncoder().encode(type) {
+            UserDefaults.standard.set(encoded, forKey: "llmProviderType")
+        }
+        UserDefaults.standard.set("openai", forKey: "selectedLLMProvider")
     }
     
     private func openGoogleAIStudio() {
@@ -864,6 +946,10 @@ class ProviderSetupState: ObservableObject {
     @Published var localEngine: LocalEngine = .ollama
     @Published var localBaseURL: String = "http://localhost:11434"
     @Published var localModelId: String = "qwen2.5vl:3b"
+    // OpenAI-compatible configuration
+    @Published var openAIBaseURL: String
+    @Published var openAIModelId: String
+    @Published var openAIAPIKey: String
     // CLI detection
     @Published var codexCLIStatus: CLIDetectionState = .unknown
     @Published var claudeCLIStatus: CLIDetectionState = .unknown
@@ -883,11 +969,17 @@ class ProviderSetupState: ObservableObject {
     private var hasStartedCLICheck = false
     private let codexStreamer = StreamingCLI()
     private let claudeStreamer = StreamingCLI()
+    private var lastTestedOpenAIBase: String = ""
+    private var lastTestedOpenAIModel: String = ""
+    private var lastTestedOpenAIKey: String = ""
 
     init() {
         let preference = GeminiModelPreference.load()
         self.geminiModel = preference.primary
         self.lastSavedGeminiModel = preference.primary
+        self.openAIBaseURL = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? "https://api.openai.com"
+        self.openAIModelId = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? "gpt-4o-mini"
+        self.openAIAPIKey = KeychainManager.shared.retrieve(for: "openai_compatible") ?? ""
     }
     
     var currentStep: SetupStep {
@@ -903,6 +995,11 @@ class ProviderSetupState: ObservableObject {
             return !apiKey.isEmpty && apiKey.count > 20
         case .cliDetection:
             return hasAnyCLIInstalled
+        case .openAIConfig:
+            let hasBase = !openAIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasModel = !openAIModelId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let hasKey = !openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return hasBase && hasModel && hasKey && testSuccessful
         case .terminalCommand(_), .modelDownload(_), .localChoice, .localModelInstall, .information(_, _), .apiKeyInstructions:
             return true
         }
@@ -964,6 +1061,31 @@ class ProviderSetupState: ObservableObject {
             codexStreamOutput = ""
             claudeStreamOutput = ""
             cliPrompt = "Say hello"
+        case "openai":
+            steps = [
+                SetupStep(
+                    id: "openai_intro",
+                    title: "Before you begin",
+                    contentType: .information(
+                        "Use any OpenAI-compatible API",
+                        "Point Dayflow at an OpenAI-style Chat Completions endpoint. This can be OpenAI, Groq, Together, or your own vLLM server. You'll need a base URL, model ID, and API key."
+                    )
+                ),
+                SetupStep(
+                    id: "openai_config",
+                    title: "Connect API",
+                    contentType: .openAIConfig
+                ),
+                SetupStep(
+                    id: "complete",
+                    title: "Complete",
+                    contentType: .information(
+                        "All set!",
+                        "Your OpenAI-compatible API is configured and ready to use with Dayflow."
+                    )
+                )
+            ]
+            resetConnectionTest()
         default: // gemini
             steps = [
                 SetupStep(id: "getkey", title: "Get API key",
@@ -983,9 +1105,12 @@ class ProviderSetupState: ObservableObject {
         if currentStep.contentType.isApiKeyInput && !apiKey.isEmpty {
             KeychainManager.shared.store(apiKey, for: "gemini")
             // Reset test state when API key changes
-            hasTestedConnection = false
-            testSuccessful = false
+            resetConnectionTest()
             persistGeminiModelSelection(source: "onboarding_step")
+        }
+
+        if currentStep.contentType == .openAIConfig {
+            persistOpenAIConfig()
         }
 
         if currentStepIndex < steps.count - 1 {
@@ -1003,8 +1128,7 @@ class ProviderSetupState: ObservableObject {
         if let index = steps.firstIndex(where: { $0.id == stepId }) {
             // Reset test state when navigating to test step
             if stepId == "verify" || stepId == "test" {
-                hasTestedConnection = false
-                testSuccessful = false
+                resetConnectionTest()
             }
             // Allow free navigation between all steps
             currentStepIndex = index
@@ -1015,6 +1139,14 @@ class ProviderSetupState: ObservableObject {
         if currentStepIndex < steps.count {
             steps[currentStepIndex].markCompleted()
         }
+    }
+
+    func resetConnectionTest() {
+        hasTestedConnection = false
+        testSuccessful = false
+        lastTestedOpenAIBase = ""
+        lastTestedOpenAIModel = ""
+        lastTestedOpenAIKey = ""
     }
 
     func persistGeminiModelSelection(source: String) {
@@ -1030,8 +1162,41 @@ class ProviderSetupState: ObservableObject {
         }
 
         // Changing models should prompt the user to re-run the connection test
-        hasTestedConnection = false
-        testSuccessful = false
+        resetConnectionTest()
+    }
+
+    func persistOpenAIConfig() {
+        let trimmedBase = openAIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedBase = trimmedBase.isEmpty ? "https://api.openai.com" : trimmedBase
+        UserDefaults.standard.set(normalizedBase, forKey: "llmOpenAIBaseURL")
+
+        let trimmedModel = openAIModelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedModel = trimmedModel.isEmpty ? "gpt-4o-mini" : trimmedModel
+        UserDefaults.standard.set(normalizedModel, forKey: "llmOpenAIModelId")
+
+        let trimmedKey = openAIAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedKey.isEmpty {
+            KeychainManager.shared.delete(for: "openai_compatible")
+        } else {
+            KeychainManager.shared.store(trimmedKey, for: "openai_compatible")
+        }
+
+        openAIBaseURL = normalizedBase
+        openAIModelId = normalizedModel
+        openAIAPIKey = trimmedKey
+    }
+
+    func recordSuccessfulOpenAITest(base: String, model: String, key: String) {
+        lastTestedOpenAIBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastTestedOpenAIModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        lastTestedOpenAIKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func openAIConfigMatchesLastTest(base: String, model: String, key: String) -> Bool {
+        let trimmedBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedBase == lastTestedOpenAIBase && trimmedModel == lastTestedOpenAIModel && trimmedKey == lastTestedOpenAIKey
     }
     
     private var hasAnyCLIInstalled: Bool {
@@ -1208,7 +1373,8 @@ enum StepContentType {
     case localChoice
     case localModelInstall
     case cliDetection
-    
+    case openAIConfig
+
     var isApiKeyInput: Bool {
         if case .apiKeyInput = self {
             return true
@@ -1266,6 +1432,7 @@ struct LocalLLMTestView: View {
     let engine: LocalEngine
     var showInputs: Bool = true
     let onTestComplete: (Bool) -> Void
+    var apiKey: Binding<String>? = nil
 
     private let accentColor = Color(red: 0.25, green: 0.17, blue: 0)
     private let successAccentColor = Color(red: 0.34, green: 1, blue: 0.45)
@@ -1281,16 +1448,26 @@ struct LocalLLMTestView: View {
                     Text("Base URL")
                         .font(.custom("Nunito", size: 13))
                         .foregroundColor(.black.opacity(0.6))
-                    TextField(engine == .lmstudio ? "http://localhost:1234" : "http://localhost:11434", text: $baseURL)
+                    TextField(basePlaceholder, text: $baseURL)
                         .textFieldStyle(.roundedBorder)
                 }
-                
+
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Model ID")
                         .font(.custom("Nunito", size: 13))
                         .foregroundColor(.black.opacity(0.6))
-                    TextField(engine == .lmstudio ? "qwen2.5-vl-3b-instruct" : "qwen2.5vl:3b", text: $modelId)
+                    TextField(modelPlaceholder, text: $modelId)
                         .textFieldStyle(.roundedBorder)
+                }
+
+                if let apiKeyBinding = apiKey {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("API Key")
+                            .font(.custom("Nunito", size: 13))
+                            .foregroundColor(.black.opacity(0.6))
+                        SecureField(apiKeyPlaceholder, text: apiKeyBinding)
+                            .textFieldStyle(.roundedBorder)
+                    }
                 }
             }
             
@@ -1330,13 +1507,48 @@ struct LocalLLMTestView: View {
             }
         }
     }
+
+    private var basePlaceholder: String {
+        switch engine {
+        case .lmstudio: return "http://localhost:1234"
+        case .custom: return "https://api.openai.com"
+        case .ollama: return "http://localhost:11434"
+        }
+    }
+
+    private var modelPlaceholder: String {
+        switch engine {
+        case .lmstudio: return "qwen2.5-vl-3b-instruct"
+        case .custom: return "gpt-4o-mini"
+        case .ollama: return "qwen2.5vl:3b"
+        }
+    }
+
+    private var apiKeyPlaceholder: String {
+        switch engine {
+        case .custom: return "sk-..."
+        case .lmstudio, .ollama: return "Optional"
+        }
+    }
+
+    private func normalizedBaseURL() -> String? {
+        let trimmed = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var normalized = trimmed
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        return normalized
+    }
+
     private func runTest() {
         guard !isTesting else { return }
         isTesting = true
         success = false
         resultMessage = nil
-        
-        guard let url = URL(string: "\(baseURL)/v1/chat/completions") else {
+
+        guard let normalizedBase = normalizedBaseURL(),
+              let url = URL(string: urlString(from: normalizedBase)) else {
             resultMessage = "Invalid base URL"
             isTesting = false
             onTestComplete(false)
@@ -1350,10 +1562,17 @@ struct LocalLLMTestView: View {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if engine == .lmstudio { request.setValue("Bearer lm-studio", forHTTPHeaderField: "Authorization") }
+        if let apiKeyBinding = apiKey {
+            let token = apiKeyBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !token.isEmpty {
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+        } else if engine == .lmstudio {
+            request.setValue("Bearer lm-studio", forHTTPHeaderField: "Authorization")
+        }
         request.httpBody = try? JSONEncoder().encode(req)
         request.timeoutInterval = 15
-        
+
         URLSession.shared.dataTask(with: request) { data, response, error in
             DispatchQueue.main.async {
                 if let error = error {
@@ -1379,6 +1598,16 @@ struct LocalLLMTestView: View {
                 }
             }
         }.resume()
+    }
+
+    private func urlString(from base: String) -> String {
+        if base.hasSuffix("/v1") {
+            return "\(base)/chat/completions"
+        } else if base.hasSuffix("/v1/") {
+            let trimmed = String(base.dropLast())
+            return "\(trimmed)/chat/completions"
+        }
+        return "\(base)/v1/chat/completions"
     }
 }
 

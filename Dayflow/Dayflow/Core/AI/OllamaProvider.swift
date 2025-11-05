@@ -12,8 +12,15 @@ import UniformTypeIdentifiers
 
 final class OllamaProvider: LLMProvider {
     private let endpoint: String
+    private let engineOverride: LocalEngine?
+    private let modelIdOverride: String?
+    private let providerIdentifierOverride: String?
+    private let authorizationHeaderProvider: (() -> String?)?
     // Read persisted local settings
     private var savedModelId: String {
+        if let override = modelIdOverride, !override.isEmpty {
+            return override
+        }
         if let m = UserDefaults.standard.string(forKey: "llmLocalModelId"), !m.isEmpty {
             return m
         }
@@ -21,18 +28,54 @@ final class OllamaProvider: LLMProvider {
         return isLMStudio ? "qwen2.5-vl-3b-instruct" : "qwen2.5vl:3b"
     }
     private var isLMStudio: Bool {
-        (UserDefaults.standard.string(forKey: "llmLocalEngine") ?? "ollama") == "lmstudio"
+        configuredEngine == .lmstudio
     }
 
     // Get the actual local engine type for analytics tracking
     private var localEngine: String {
-        UserDefaults.standard.string(forKey: "llmLocalEngine") ?? "ollama"
+        if let override = providerIdentifierOverride { return override }
+        return configuredEngine.rawValue
     }
 
     private let frameExtractionInterval: TimeInterval = 60.0 // Extract frame every 60 seconds
-    
-    init(endpoint: String = "http://localhost:1234") {
-        self.endpoint = endpoint
+
+    init(endpoint: String = "http://localhost:1234",
+         engineOverride: LocalEngine? = nil,
+         modelIdOverride: String? = nil,
+         providerIdentifierOverride: String? = nil,
+         authorizationHeaderProvider: (() -> String?)? = nil) {
+        self.endpoint = OllamaProvider.normalizeEndpoint(endpoint)
+        self.engineOverride = engineOverride
+        self.modelIdOverride = modelIdOverride
+        self.providerIdentifierOverride = providerIdentifierOverride
+        self.authorizationHeaderProvider = authorizationHeaderProvider
+    }
+
+    private var configuredEngine: LocalEngine {
+        if let override = engineOverride { return override }
+        let raw = UserDefaults.standard.string(forKey: "llmLocalEngine") ?? "ollama"
+        return LocalEngine(rawValue: raw) ?? .ollama
+    }
+
+    private static func normalizeEndpoint(_ endpoint: String) -> String {
+        var normalized = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized.isEmpty { return "http://localhost:1234" }
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        return normalized
+    }
+
+    private func chatCompletionsURL() -> URL {
+        let base = endpoint
+        if base.hasSuffix("/v1") {
+            return URL(string: "\(base)/chat/completions")!
+        } else if base.hasSuffix("/v1/") {
+            let trimmed = String(base.dropLast())
+            return URL(string: "\(trimmed)/chat/completions")!
+        } else {
+            return URL(string: "\(base)/v1/chat/completions")!
+        }
     }
 
     // Strip user references from observations to prevent LLM from using third-person language
@@ -451,7 +494,7 @@ final class OllamaProvider: LLMProvider {
     }
 
     private func callChatAPI(_ request: ChatRequest, operation: String, batchId: Int64? = nil, maxRetries: Int = 3) async throws -> ChatResponse {
-        let url = URL(string: "\(endpoint)/v1/chat/completions")!
+        let url = chatCompletionsURL()
         
         // Retry logic with exponential backoff
         let attempts = max(1, maxRetries)
@@ -465,7 +508,9 @@ final class OllamaProvider: LLMProvider {
                 var urlRequest = URLRequest(url: url)
                 urlRequest.httpMethod = "POST"
                 urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                if isLMStudio {
+                if let header = authorizationHeaderProvider?(), !header.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    urlRequest.setValue(header, forHTTPHeaderField: "Authorization")
+                } else if isLMStudio {
                     urlRequest.setValue("Bearer lm-studio", forHTTPHeaderField: "Authorization")
                 }
                 urlRequest.httpBody = try JSONEncoder().encode(request)
