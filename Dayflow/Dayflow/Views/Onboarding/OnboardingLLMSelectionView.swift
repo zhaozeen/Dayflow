@@ -168,6 +168,35 @@ struct OnboardingLLMSelectionView: View {
                     }
                 }
             ),
+
+            FlexibleProviderCard(
+                id: "openai",
+                title: "OpenAI-compatible",
+                badgeText: "NEW",
+                badgeType: .blue,
+                icon: "globe",
+                features: [
+                    ("Use OpenAI or any OpenAI-style endpoint", true),
+                    ("Fully hosted – no local setup required", true),
+                    ("Requires your own API subscription", false)
+                ],
+                isSelected: selectedProvider == "openai",
+                buttonMode: .onboarding(onProceed: {
+                    if selectedProvider == "openai" {
+                        saveProviderSelection()
+                        onNext("openai")
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                            selectedProvider = "openai"
+                        }
+                    }
+                }),
+                onSelect: {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                        selectedProvider = "openai"
+                    }
+                }
+            ),
             
             /*
             // Dayflow Pro card
@@ -216,6 +245,10 @@ struct OnboardingLLMSelectionView: View {
             providerType = .ollamaLocal()
         case "gemini":
             providerType = .geminiDirect
+        case "openai":
+            let endpoint = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? "https://api.openai.com/v1"
+            let model = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? "gpt-4o-mini"
+            providerType = .openAICompatible(endpoint: endpoint, model: model)
         case "dayflow":
             providerType = .dayflowBackend()
         default:

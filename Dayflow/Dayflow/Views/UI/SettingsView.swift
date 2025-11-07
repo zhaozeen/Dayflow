@@ -70,6 +70,8 @@ struct SettingsView: View {
         let raw = UserDefaults.standard.string(forKey: "llmLocalEngine") ?? "ollama"
         return LocalEngine(rawValue: raw) ?? .ollama
     }()
+    @State private var openAIBaseURL: String = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? "https://api.openai.com/v1"
+    @State private var openAIModelId: String = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? "gpt-4o-mini"
 
     // Storage metrics
     @State private var isRefreshingStorage = false
@@ -117,6 +119,7 @@ struct SettingsView: View {
             refreshStorageIfNeeded()
             // Refresh cached local settings for provider test view
             reloadLocalProviderSettings()
+            reloadOpenAISettings()
             loadGeminiPromptOverridesIfNeeded()
             loadOllamaPromptOverridesIfNeeded()
             let recordingsLimit = StoragePreferences.recordingsLimitBytes
@@ -132,6 +135,7 @@ struct SettingsView: View {
         }
         .onChange(of: currentProvider) { newProvider in
             reloadLocalProviderSettings()
+            reloadOpenAISettings()
             if newProvider == "gemini" {
                 loadGeminiPromptOverridesIfNeeded(force: true)
             } else if newProvider == "ollama" {
@@ -485,7 +489,7 @@ struct SettingsView: View {
 
             SettingsCard(title: "Connection health", subtitle: "Run a quick test for the active provider") {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(currentProvider == "gemini" ? "Gemini API" : "Local API")
+                    Text(connectionTestTitle(for: currentProvider))
                         .font(.custom("Nunito", size: 14))
                         .fontWeight(.semibold)
                         .foregroundColor(.black.opacity(0.72))
@@ -501,6 +505,17 @@ struct SettingsView: View {
                             onTestComplete: { _ in
                                 UserDefaults.standard.set(localBaseURL, forKey: "llmLocalBaseURL")
                                 UserDefaults.standard.set(localModelId, forKey: "llmLocalModelId")
+                            }
+                        )
+                    } else if currentProvider == "openai" {
+                        OpenAIConnectionTestView(
+                            baseURL: $openAIBaseURL,
+                            modelId: $openAIModelId,
+                            onTestComplete: { success in
+                                if success {
+                                    UserDefaults.standard.set(openAIBaseURL, forKey: "llmOpenAIBaseURL")
+                                    UserDefaults.standard.set(openAIModelId, forKey: "llmOpenAIModelId")
+                                }
                             }
                         )
                     } else {
@@ -730,6 +745,10 @@ struct SettingsView: View {
             case "gemini":
                 summaryRow(label: "Model preference", value: selectedGeminiModel.displayName)
                 summaryRow(label: "API key", value: KeychainManager.shared.retrieve(for: "gemini") != nil ? "Stored safely in Keychain" : "Not set")
+            case "openai":
+                summaryRow(label: "Model", value: openAIModelId.isEmpty ? "Not configured" : openAIModelId)
+                summaryRow(label: "Endpoint", value: openAIBaseURL)
+                summaryRow(label: "API key", value: KeychainManager.shared.retrieve(for: "openai") != nil ? "Stored safely in Keychain" : "Not set")
             default:
                 summaryRow(label: "Status", value: "Coming soon")
             }
@@ -753,7 +772,30 @@ struct SettingsView: View {
         case "ollama": return "Use local AI"
         case "gemini": return "Bring your own API keys"
         case "dayflow": return "Dayflow Pro"
+        case "openai": return "OpenAI-compatible API"
         default: return id.capitalized
+        }
+    }
+
+    private func connectionTestTitle(for providerId: String) -> String {
+        switch providerId {
+        case "gemini":
+            return "Gemini API"
+        case "ollama":
+            switch localEngine {
+            case .ollama:
+                return "Ollama Server"
+            case .lmstudio:
+                return "LM Studio Server"
+            case .custom:
+                return "Local API"
+            }
+        case "openai":
+            return "OpenAI-compatible API"
+        case "dayflow":
+            return "Dayflow Pro"
+        default:
+            return "Connection"
         }
     }
 
@@ -1049,6 +1091,11 @@ struct SettingsView: View {
         localEngine = LocalEngine(rawValue: raw) ?? localEngine
     }
 
+    private func reloadOpenAISettings() {
+        openAIBaseURL = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? openAIBaseURL
+        openAIModelId = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? openAIModelId
+    }
+
     private func loadCurrentProvider() {
         guard !hasLoadedProvider else { return }
 
@@ -1064,6 +1111,10 @@ struct SettingsView: View {
                 currentProvider = "dayflow"
             case .ollamaLocal:
                 currentProvider = "ollama"
+            case .openAICompatible(let endpoint, let model):
+                currentProvider = "openai"
+                openAIBaseURL = endpoint
+                openAIModelId = model
             case .chatGPTClaude:
                 // ChatGPT/Claude integration is currently disabled;
                 // fall back to Gemini so the app keeps functioning.
@@ -1102,6 +1153,10 @@ struct SettingsView: View {
             providerType = .ollamaLocal(endpoint: endpoint)
         case "gemini":
             providerType = .geminiDirect
+        case "openai":
+            let endpoint = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? openAIBaseURL
+            let model = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? openAIModelId
+            providerType = .openAICompatible(endpoint: endpoint, model: model)
         case "dayflow":
             providerType = .dayflowBackend()
         default:
@@ -1111,6 +1166,7 @@ struct SettingsView: View {
         if let encoded = try? JSONEncoder().encode(providerType) {
             UserDefaults.standard.set(encoded, forKey: "llmProviderType")
         }
+        UserDefaults.standard.set(providerId, forKey: "selectedLLMProvider")
 
         withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
             currentProvider = providerId
@@ -1130,6 +1186,11 @@ struct SettingsView: View {
             props["local_engine"] = localEngine
             props["model_id"] = localModelId
             props["base_url"] = localBaseURL
+        } else if providerId == "openai" {
+            let endpoint = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? openAIBaseURL
+            let model = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? openAIModelId
+            props["model_id"] = model
+            props["base_url"] = endpoint
         }
         AnalyticsService.shared.capture("provider_setup_completed", props)
         AnalyticsService.shared.setPersonProperties(["current_llm_provider": providerId])
@@ -1185,6 +1246,23 @@ struct SettingsView: View {
                 buttonMode: .settings(onSwitch: { switchToProvider("gemini") }),
                 showCurrentlySelected: true,
                 customStatusText: statusText(for: "gemini")
+            ),
+            FlexibleProviderCard(
+                id: "openai",
+                title: "OpenAI-compatible API",
+                badgeText: "NEW",
+                badgeType: .blue,
+                icon: "globe", 
+                features: [
+                    ("Use OpenAI or any OpenAI-style API", true),
+                    ("Bring your own base URL and API key", true),
+                    ("Great for hosted providers like OpenAI, OpenRouter, Together", true),
+                    ("Requires an active API subscription", false)
+                ],
+                isSelected: currentProvider == "openai",
+                buttonMode: .settings(onSwitch: { switchToProvider("openai") }),
+                showCurrentlySelected: true,
+                customStatusText: statusText(for: "openai")
             )
         ].filter { !$0.isSelected }
     }
@@ -1205,6 +1283,9 @@ struct SettingsView: View {
             return "\(engineName) - \(truncatedModel)"
         case "gemini":
             return selectedGeminiModel.displayName
+        case "openai":
+            let truncated = openAIModelId.count > 30 ? String(openAIModelId.prefix(27)) + "..." : openAIModelId
+            return truncated.isEmpty ? nil : truncated
         default:
             return nil
         }
@@ -1251,6 +1332,152 @@ private struct SettingsCard<Content: View>: View {
                 )
                 .shadow(color: Color.black.opacity(0.08), radius: 18, x: 0, y: 12)
         )
+    }
+}
+
+private struct OpenAIConnectionTestView: View {
+    @Binding var baseURL: String
+    @Binding var modelId: String
+    var onTestComplete: (Bool) -> Void
+
+    @State private var isTesting = false
+    @State private var resultMessage: String?
+    @State private var testSucceeded = false
+
+    private let accentColor = Color(red: 0.25, green: 0.17, blue: 0)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Base URL")
+                    .font(.custom("Nunito", size: 13))
+                    .foregroundColor(.black.opacity(0.6))
+                TextField("https://api.openai.com/v1", text: $baseURL)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Model ID")
+                    .font(.custom("Nunito", size: 13))
+                    .foregroundColor(.black.opacity(0.6))
+                TextField("gpt-4o-mini", text: $modelId)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            DayflowSurfaceButton(
+                action: runTest,
+                content: {
+                    HStack(spacing: 8) {
+                        if isTesting {
+                            ProgressView().scaleEffect(0.8)
+                        } else {
+                            Image(systemName: testSucceeded ? "checkmark.seal" : "paperplane")
+                                .font(.system(size: 14, weight: .medium))
+                        }
+                        Text(buttonTitle)
+                            .font(.custom("Nunito", size: 14))
+                            .fontWeight(.semibold)
+                    }
+                    .frame(minWidth: 200, alignment: .center)
+                },
+                background: testSucceeded ? Color(red: 0.34, green: 1, blue: 0.45).opacity(0.2) : accentColor,
+                foreground: testSucceeded ? .black : .white,
+                borderColor: testSucceeded ? Color(red: 0.34, green: 1, blue: 0.45).opacity(0.3) : .clear,
+                cornerRadius: 6,
+                horizontalPadding: 22,
+                verticalPadding: 12
+            )
+            .disabled(isTesting)
+
+            if let resultMessage {
+                Text(resultMessage)
+                    .font(.custom("Nunito", size: 13))
+                    .foregroundColor(testSucceeded ? .black.opacity(0.7) : Color(hex: "E91515"))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(testSucceeded ? Color(red: 0.34, green: 1, blue: 0.45).opacity(0.12) : Color(hex: "E91515").opacity(0.12))
+                    )
+            }
+        }
+    }
+
+    private var buttonTitle: String {
+        if isTesting { return "Testing connection..." }
+        return testSucceeded ? "Test successful" : "Test connection"
+    }
+
+    private func runTest() {
+        guard !isTesting else { return }
+
+        guard let apiKey = KeychainManager.shared.retrieve(for: "openai") else {
+            resultMessage = "No API key found in Keychain. Add your OpenAI-compatible key in the setup modal first."
+            testSucceeded = false
+            onTestComplete(false)
+            return
+        }
+
+        guard let base = URL(string: baseURL) else {
+            resultMessage = "Base URL is invalid."
+            testSucceeded = false
+            onTestComplete(false)
+            return
+        }
+
+        let endpoint = base.appendingPathComponent("chat/completions")
+
+        isTesting = true
+        resultMessage = nil
+        testSucceeded = false
+
+        Task {
+            do {
+                var request = URLRequest(url: endpoint)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+
+                let payload: [String: Any] = [
+                    "model": modelId,
+                    "messages": [
+                        [
+                            "role": "user",
+                            "content": [["type": "text", "text": "Say hello from Dayflow."]]
+                        ]
+                    ],
+                    "max_tokens": 64
+                ]
+
+                request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+                request.timeoutInterval = 30
+
+                let (data, response) = try await URLSession.shared.data(for: request)
+
+                guard let http = response as? HTTPURLResponse else {
+                    throw NSError(domain: "OpenAITest", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid HTTP response"])
+                }
+
+                guard (200..<300).contains(http.statusCode) else {
+                    let body = String(data: data, encoding: .utf8) ?? "<non-UTF8 response>"
+                    throw NSError(domain: "OpenAITest", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: body])
+                }
+
+                await MainActor.run {
+                    testSucceeded = true
+                    resultMessage = "Connection successful!"
+                    isTesting = false
+                    onTestComplete(true)
+                }
+            } catch {
+                await MainActor.run {
+                    testSucceeded = false
+                    resultMessage = "Test failed: \(error.localizedDescription)"
+                    isTesting = false
+                    onTestComplete(false)
+                }
+            }
+        }
     }
 }
 

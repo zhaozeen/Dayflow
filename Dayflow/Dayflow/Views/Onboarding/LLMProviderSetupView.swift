@@ -480,6 +480,39 @@ struct LLMProviderSetupView: View {
                 }
                 HStack { Spacer(); nextButton }
             }
+        case .openAIConfig:
+            VStack(alignment: .leading, spacing: 20) {
+                Text("Configure your OpenAI-compatible endpoint")
+                    .font(.custom("Nunito", size: 24))
+                    .fontWeight(.semibold)
+                    .foregroundColor(.black.opacity(0.9))
+
+                Text("Enter the base URL and model identifier exactly as required by your provider (OpenAI, OpenRouter, Together, etc.). You can adjust these later in Settings.")
+                    .font(.custom("Nunito", size: 14))
+                    .foregroundColor(.black.opacity(0.6))
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Base URL")
+                        .font(.custom("Nunito", size: 13))
+                        .foregroundColor(.black.opacity(0.6))
+                    TextField("https://api.openai.com/v1", text: $setupState.openAIBaseURL)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Model ID")
+                        .font(.custom("Nunito", size: 13))
+                        .foregroundColor(.black.opacity(0.6))
+                    TextField("gpt-4o-mini", text: $setupState.openAIModelId)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                Text("Need inspiration? Try OpenAI's gpt-4o-mini or OpenRouter's gpt-4o-mini-2024-05.")
+                    .font(.custom("Nunito", size: 12))
+                    .foregroundColor(.black.opacity(0.5))
+
+                HStack { Spacer(); nextButton }
+            }
         case .terminalCommand(let command):
             VStack(alignment: .leading, spacing: 24) {
                 TerminalCommandView(
@@ -496,38 +529,43 @@ struct LLMProviderSetupView: View {
             
         case .apiKeyInput:
             VStack(alignment: .leading, spacing: 24) {
+                let isOpenAI = setupState.providerIdentifier == "openai"
                 APIKeyInputView(
                     apiKey: $setupState.apiKey,
                     title: "Enter your API key:",
-                    subtitle: "Paste your Gemini API key below",
-                    placeholder: "AIza...",
+                    subtitle: isOpenAI ? "Paste your OpenAI-compatible API key below" : "Paste your Gemini API key below",
+                    placeholder: isOpenAI ? "sk-..." : "AIza...",
                     onValidate: { key in
-                        // Basic validation for now
+                        if isOpenAI {
+                            return key.count > 20
+                        }
                         return key.hasPrefix("AIza") && key.count > 30
                     }
                 )
 
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Choose your Gemini model. If you're on the free tier, pick 2.5 Pro, it's the most powerful model and is completely free to use. If you're on a paid plan, which is not recommended, I recommend 2.5 Flash-Lite to minimize costs.")
-                        .font(.custom("Nunito", size: 16))
-                        .fontWeight(.semibold)
-                        .foregroundColor(.black.opacity(0.85))
+                if !isOpenAI {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Choose your Gemini model. If you're on the free tier, pick 2.5 Pro, it's the most powerful model and is completely free to use. If you're on a paid plan, which is not recommended, I recommend 2.5 Flash-Lite to minimize costs.")
+                            .font(.custom("Nunito", size: 16))
+                            .fontWeight(.semibold)
+                            .foregroundColor(.black.opacity(0.85))
 
-                    Picker("Gemini model", selection: $setupState.geminiModel) {
-                        ForEach(GeminiModel.allCases, id: \.self) { model in
-                            Text(model.shortLabel).tag(model)
+                        Picker("Gemini model", selection: $setupState.geminiModel) {
+                            ForEach(GeminiModel.allCases, id: \.self) { model in
+                                Text(model.shortLabel).tag(model)
+                            }
                         }
-                    }
-                    .pickerStyle(.segmented)
+                        .pickerStyle(.segmented)
 
-                    Text(GeminiModelPreference(primary: setupState.geminiModel).fallbackSummary)
-                        .font(.custom("Nunito", size: 13))
-                        .foregroundColor(.black.opacity(0.55))
+                        Text(GeminiModelPreference(primary: setupState.geminiModel).fallbackSummary)
+                            .font(.custom("Nunito", size: 13))
+                            .foregroundColor(.black.opacity(0.55))
+                    }
+                    .onChange(of: setupState.geminiModel) { _ in
+                        setupState.persistGeminiModelSelection(source: "onboarding_picker")
+                    }
                 }
-                .onChange(of: setupState.geminiModel) { _ in
-                    setupState.persistGeminiModelSelection(source: "onboarding_picker")
-                }
-                
+
                 HStack {
                     Spacer()
                     nextButton
@@ -784,7 +822,14 @@ struct LLMProviderSetupView: View {
             KeychainManager.shared.store(setupState.apiKey, for: "gemini")
             GeminiModelPreference(primary: setupState.geminiModel).save()
         }
-        
+
+        if activeProviderType == "openai" {
+            if !setupState.apiKey.isEmpty {
+                KeychainManager.shared.store(setupState.apiKey, for: "openai")
+            }
+            persistOpenAISettings()
+        }
+
         // Save local endpoint for local engine selection
         if activeProviderType == "ollama" {
             persistLocalSettings()
@@ -809,6 +854,18 @@ struct LLMProviderSetupView: View {
         UserDefaults.standard.set("ollama", forKey: "selectedLLMProvider")
         // Also store the endpoint explicitly for other parts of the app if needed
         UserDefaults.standard.set(endpoint, forKey: "llmLocalBaseURL")
+    }
+
+    private func persistOpenAISettings() {
+        let endpoint = setupState.openAIBaseURL
+        let model = setupState.openAIModelId
+        let type = LLMProviderType.openAICompatible(endpoint: endpoint, model: model)
+        if let encoded = try? JSONEncoder().encode(type) {
+            UserDefaults.standard.set(encoded, forKey: "llmProviderType")
+        }
+        UserDefaults.standard.set(endpoint, forKey: "llmOpenAIBaseURL")
+        UserDefaults.standard.set(model, forKey: "llmOpenAIModelId")
+        UserDefaults.standard.set("openai", forKey: "selectedLLMProvider")
     }
     
     private func openGoogleAIStudio() {
@@ -864,6 +921,8 @@ class ProviderSetupState: ObservableObject {
     @Published var localEngine: LocalEngine = .ollama
     @Published var localBaseURL: String = "http://localhost:11434"
     @Published var localModelId: String = "qwen2.5vl:3b"
+    @Published var openAIBaseURL: String = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? "https://api.openai.com/v1"
+    @Published var openAIModelId: String = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? "gpt-4o-mini"
     // CLI detection
     @Published var codexCLIStatus: CLIDetectionState = .unknown
     @Published var claudeCLIStatus: CLIDetectionState = .unknown
@@ -883,6 +942,7 @@ class ProviderSetupState: ObservableObject {
     private var hasStartedCLICheck = false
     private let codexStreamer = StreamingCLI()
     private let claudeStreamer = StreamingCLI()
+    private var configuredProvider: String = "gemini"
 
     init() {
         let preference = GeminiModelPreference.load()
@@ -903,6 +963,8 @@ class ProviderSetupState: ObservableObject {
             return !apiKey.isEmpty && apiKey.count > 20
         case .cliDetection:
             return hasAnyCLIInstalled
+        case .openAIConfig:
+            return !openAIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !openAIModelId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .terminalCommand(_), .modelDownload(_), .localChoice, .localModelInstall, .information(_, _), .apiKeyInstructions:
             return true
         }
@@ -913,6 +975,7 @@ class ProviderSetupState: ObservableObject {
     }
     
     func configureSteps(for provider: String) {
+        configuredProvider = provider
         switch provider {
         case "ollama":
             steps = [
@@ -964,6 +1027,24 @@ class ProviderSetupState: ObservableObject {
             codexStreamOutput = ""
             claudeStreamOutput = ""
             cliPrompt = "Say hello"
+        case "openai":
+            let storedBase = UserDefaults.standard.string(forKey: "llmOpenAIBaseURL") ?? openAIBaseURL
+            let storedModel = UserDefaults.standard.string(forKey: "llmOpenAIModelId") ?? openAIModelId
+            openAIBaseURL = storedBase
+            openAIModelId = storedModel
+            steps = [
+                SetupStep(
+                    id: "overview",
+                    title: "Before you begin",
+                    contentType: .information(
+                        "Bring your OpenAI credentials",
+                        "Enter the API key and base URL for any OpenAI-compatible endpoint (OpenAI, OpenRouter, Together, etc.). You can update these later in Settings."
+                    )
+                ),
+                SetupStep(id: "enterkey", title: "Enter API key", contentType: .apiKeyInput),
+                SetupStep(id: "endpoint", title: "Configure endpoint", contentType: .openAIConfig),
+                SetupStep(id: "complete", title: "Complete", contentType: .information("All set!", "OpenAI-compatible access is ready to use."))
+            ]
         default: // gemini
             steps = [
                 SetupStep(id: "getkey", title: "Get API key",
@@ -981,11 +1062,15 @@ class ProviderSetupState: ObservableObject {
     func goNext() {
         // Save API key to keychain when moving from API key input step
         if currentStep.contentType.isApiKeyInput && !apiKey.isEmpty {
-            KeychainManager.shared.store(apiKey, for: "gemini")
+            if configuredProvider == "openai" {
+                KeychainManager.shared.store(apiKey, for: "openai")
+            } else {
+                KeychainManager.shared.store(apiKey, for: "gemini")
+                persistGeminiModelSelection(source: "onboarding_step")
+            }
             // Reset test state when API key changes
             hasTestedConnection = false
             testSuccessful = false
-            persistGeminiModelSelection(source: "onboarding_step")
         }
 
         if currentStepIndex < steps.count - 1 {
@@ -1033,6 +1118,8 @@ class ProviderSetupState: ObservableObject {
         hasTestedConnection = false
         testSuccessful = false
     }
+
+    var providerIdentifier: String { configuredProvider }
     
     private var hasAnyCLIInstalled: Bool {
         codexCLIStatus.isInstalled || claudeCLIStatus.isInstalled
@@ -1208,7 +1295,8 @@ enum StepContentType {
     case localChoice
     case localModelInstall
     case cliDetection
-    
+    case openAIConfig
+
     var isApiKeyInput: Bool {
         if case .apiKeyInput = self {
             return true
