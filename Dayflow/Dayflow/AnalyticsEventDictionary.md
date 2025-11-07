@@ -28,7 +28,7 @@ This document lists manual events, properties, and code locations. All events re
   - props: `step: welcome|how_it_works|llm_selection|llm_setup|categories|screen_recording|completion`
   - file: Views/Onboarding/OnboardingFlow.swift
 - llm_provider_selected
-  - props: `provider: gemini|ollama|dayflow`
+  - props: `provider: gemini|ollama|openai|dayflow`
   - file: Views/Onboarding/OnboardingFlow.swift
 - screen_permission_granted / screen_permission_denied
   - file: Views/Onboarding/ScreenRecordingPermissionView.swift
@@ -54,7 +54,7 @@ This document lists manual events, properties, and code locations. All events re
   - props: `from: string`, `to: string`
   - file: Views/UI/SettingsView.swift
 - provider_setup_completed
-  - props: `provider: gemini|ollama|dayflow`
+  - props: `provider: gemini|ollama|openai|dayflow`
   - file: Views/UI/SettingsView.swift
 
 ## Navigation & Timeline
@@ -108,7 +108,7 @@ This document lists manual events, properties, and code locations. All events re
 
 ## AI / LLM / Analysis
 - analysis_job_started
-  - props: `provider: gemini|ollama|dayflow|unknown`
+  - props: `provider: gemini|ollama|openai|dayflow|unknown`
   - file: App/AppDelegate.swift
 - llm_api_call (sampled ~10%)
   - props: `provider: string`, `model: string`, `latency_ms_bucket: <500ms|0.5-1.5s|>=1.5s`, `outcome: success|error`, `error_code?: int`

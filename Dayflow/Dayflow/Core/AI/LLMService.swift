@@ -88,6 +88,13 @@ final class LLMService: LLMServicing {
 
         case .ollamaLocal(let endpoint):
             return OllamaProvider(endpoint: endpoint)
+        case .openAICompatible(let endpoint, let model):
+            if let apiKey = KeychainManager.shared.retrieve(for: "openai"), !apiKey.isEmpty {
+                return OpenAICompatibleProvider(baseURL: endpoint, apiKey: apiKey, modelId: model)
+            } else {
+                print("❌ [LLMService] Failed to retrieve OpenAI-compatible API key from Keychain")
+                return nil
+            }
         case .chatGPTClaude:
             print("⚠️ [LLMService] Received deprecated ChatGPT/Claude provider after migration. Falling back to Gemini Direct.")
             return makeGeminiProvider()
@@ -109,6 +116,7 @@ final class LLMService: LLMServicing {
         case .geminiDirect: return "gemini"
         case .dayflowBackend: return "dayflow"
         case .ollamaLocal: return "ollama"
+        case .openAICompatible: return "openai"
         case .chatGPTClaude: return "chat_cli"
         }
     }

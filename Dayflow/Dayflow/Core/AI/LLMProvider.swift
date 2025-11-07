@@ -21,6 +21,7 @@ enum LLMProviderType: Codable {
     case geminiDirect
     case dayflowBackend(endpoint: String = "https://api.dayflow.app")
     case ollamaLocal(endpoint: String = "http://localhost:11434")
+    case openAICompatible(endpoint: String = "https://api.openai.com/v1", model: String = "gpt-4o-mini")
     case chatGPTClaude
 }
 
